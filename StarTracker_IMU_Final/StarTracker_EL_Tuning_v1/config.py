@@ -336,6 +336,14 @@ FINAL_FRAME_COUNT = 3
 PIPELINED_CAPTURE_ENABLED = True
 PIPELINED_EXPOSURE_SECONDS = 10.0
 PIPELINED_FRAME_COUNT = 6
+# The web dashboard (/ui) can change PIPELINED_EXPOSURE_SECONDS within these
+# limits. The value is saved to CAPTURE_SETTINGS_PATH, overrides the value above
+# at the next start, and applies from the next sequence. During an exposure only
+# feedforward moves the axes, so drift grows with the exposure time while the
+# step ratio is unmeasured (ALT/AZ_STEP_RATIO = 1.0).
+PIPELINED_EXPOSURE_MIN_SECONDS = 1.0
+PIPELINED_EXPOSURE_MAX_SECONDS = 120.0
+CAPTURE_SETTINGS_PATH = "data/capture_settings.json"
 # True: the last exposure has no solve/correction running alongside it.
 PIPELINED_SKIP_FINAL_CORRECTION = True
 # Solve the previous frame and wait for pointing to settle before the next exposure.

@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StarTracker</title>
+<style>
+  :root {
+    --bg: #0b0d12; --panel: #141821; --line: #232a37; --text: #d9dee8; --muted: #8a93a5;
+    --accent: #7aa2ff; --ok: #5fc48a; --warn: #e0b25a; --bad: #e46a6a; --on-accent: #0b0d12;
+  }
+  body.night {
+    --bg: #000; --panel: #0d0303; --line: #2a0a0a; --text: #d84a4a; --muted: #8e2f2f;
+    --accent: #ff4d4d; --ok: #d84a4a; --warn: #ff6a3d; --bad: #ff2a2a; --on-accent: #000;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px;
+           padding: 10px 14px; background: var(--bg); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0; letter-spacing: .02em; }
+  .badge { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 13px; white-space: nowrap; }
+  .badge.live { border-color: var(--accent); color: var(--accent); }
+  .spacer { flex: 1; }
+  .conn { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .conn.lost { color: var(--bad); }
+  button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+           border-radius: 8px; padding: 8px 12px; cursor: pointer; min-height: 40px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  button { white-space: nowrap; }
+  button:disabled { opacity: .5; cursor: default; }
+  @media (max-width: 420px) {
+    header { gap: 8px; padding: 8px 10px; }
+    header h1 { font-size: 15px; }
+    .conn .label { display: none; }
+    main { padding: 8px; gap: 8px; }
+  }
+  main { display: grid; gap: 12px; padding: 12px; max-width: 980px; margin: 0 auto;
+         grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  section h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 10px;
+               text-transform: none; letter-spacing: .03em; }
+  .big { font-size: 34px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .big small { font-size: 16px; color: var(--muted); font-weight: 500; margin-left: 4px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  input[type=number] { font: inherit; font-size: 18px; width: 110px; padding: 7px 10px; border-radius: 8px;
+                       border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  .presets button { min-width: 52px; }
+  .note { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  .msg { font-size: 13px; margin-top: 8px; min-height: 1.2em; }
+  .msg.err { color: var(--bad); } .msg.ok { color: var(--ok); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { padding: 5px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; color: var(--muted); font-weight: 500; }
+  th { color: var(--muted); font-weight: 500; font-size: 13px; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+  dt { color: var(--muted); } dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  .progress { height: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin-top: 8px; }
+  .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+  ol.events { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+  ol.events li { padding: 6px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 62px 1fr; gap: 8px; }
+  ol.events time { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .stream { grid-column: 1 / -1; }
+  .stream img { width: 100%; border-radius: 8px; display: block; background: #000; }
+  .placeholder { color: var(--muted); padding: 26px 0; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>StarTracker</h1>
+  <span id="state" class="badge">—</span>
+  <span class="spacer"></span>
+  <span id="conn" class="conn">연결 중…</span>
+  <button id="night" title="빨간 야간 화면">야간</button>
+</header>
+<main>
+  <section>
+    <h2>장노출 시간</h2>
+    <div class="big"><span id="exp-now">—</span><small>초</small></div>
+    <div class="note" id="exp-source"></div>
+    <div class="row">
+      <button id="minus" aria-label="1초 줄이기">−</button>
+      <input id="exp-input" type="number" inputmode="decimal" step="1">
+      <button id="plus" aria-label="1초 늘리기">+</button>
+      <button id="apply" class="primary">적용</button>
+    </div>
+    <div class="row presets" id="presets"></div>
+    <div class="msg" id="exp-msg"></div>
+    <div class="note">
+      다음 촬영 시퀀스부터 적용됩니다. 저장되므로 다시 켜도 유지됩니다.
+      노출 중에는 피드포워드만 축을 움직입니다. 스텝 비율을 아직 재지 않았으므로 노출이 길수록 별이 더 늘어날 수 있습니다.
+    </div>
+    <div class="row"><button id="reset">config.py 값으로 되돌리기</button></div>
+  </section>
+
+  <section>
+    <h2>촬영 진행</h2>
+    <div class="big"><span id="frames">—</span></div>
+    <div class="progress"><div id="bar"></div></div>
+    <dl style="margin-top:10px">
+      <dt>이번 시퀀스 노출</dt><dd id="seq-exp">—</dd>
+      <dt>상태</dt><dd id="seq-status">—</dd>
+      <dt>보정</dt><dd id="corr">—</dd>
+      <dt>연속 솔빙 실패</dt><dd id="corr-fail">—</dd>
+      <dt>마지막 보정 (ALT / AZ)</dt><dd id="last-corr">—</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>추적</h2>
+    <table>
+      <thead><tr><th></th><th>목표</th><th>현재</th><th>오차</th></tr></thead>
+      <tbody>
+        <tr><td>고도 ALT</td><td id="t-alt">—</td><td id="c-alt">—</td><td id="e-alt">—</td></tr>
+        <tr><td>방위 AZ</td><td id="t-az">—</td><td id="c-az">—</td><td id="e-az">—</td></tr>
+      </tbody>
+    </table>
+    <dl style="margin-top:10px">
+      <dt>대상 RA / Dec</dt><dd id="radec">—</dd>
+      <dt>오차 허용 (ALT / AZ)</dt><dd id="tol">—</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>IMU</h2>
+    <dl>
+      <dt>상태</dt><dd id="imu-state">—</dd>
+      <dt>읽기 지연 복구</dt><dd id="imu-deadline">—</dd>
+      <dt>값 튐 복구</dt><dd id="imu-jump">—</dd>
+      <dt>복구 성공 / 실패</dt><dd id="imu-rec">—</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>최근 기록</h2>
+    <ol class="events" id="events"><li class="placeholder">기록 없음</li></ol>
+  </section>
+
+  <section class="stream">
+    <h2>카메라</h2>
+    <div id="stream"><div class="placeholder">영상 없음</div></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const STATES = { INIT: "시작 중", MANUAL: "수동", ALIGN: "정렬", TARGET_CAPTURE: "목표 촬영·솔빙",
+  TRACKING: "추적", DRIFT_CORRECTION: "보정", CAPTURE: "장노출 촬영", FINISH: "끝" };
+const EVENTS = { exposure_saved: "사진 저장", inter_exposure_settle: "안정 대기",
+  inter_exposure_correction_skipped: "보정 건너뜀 (솔빙 실패)", imu_deadline_recovery: "IMU 복구",
+  exposure_correction_error: "보정 오류", final_capture_error: "촬영 오류", final_capture_started: "촬영 시작",
+  tracking_error: "추적 오류", correction_error: "보정 오류", correction_skipped: "보정 건너뜀",
+  final_capture_correction_error: "보정 오류", final_capture_correction_skipped: "보정 건너뜀" };
+const STATUS = { completed: "완료", correction_failures: "솔빙 연속 실패로 정지",
+  capture_cancelled: "취소됨", final_capture_failed: "촬영 실패" };
+const PRESETS = [5, 10, 15, 20, 30, 60];
+let settings = null, editing = false, lastOk = 0;
+
+const deg = (v, d = 3) => v === null || v === undefined ? "—" : v.toFixed(d) + "°";
+// Azimuth in [0, 360): 359.9996 would otherwise print as 360.000.
+const azDeg = (v, d = 3) => {
+  if (v === null || v === undefined) return "—";
+  const r = Number((((v % 360) + 360) % 360).toFixed(d));
+  return (r >= 360 ? 0 : r).toFixed(d) + "°";
+};
+function errCell(el, v, tol) {
+  el.textContent = deg(v, 3);
+  el.className = v === null || v === undefined ? "" : Math.abs(v) <= tol ? "ok" : Math.abs(v) <= 2 * tol ? "warn" : "bad";
+}
+const pad = (n) => String(n).padStart(2, "0");
+const clock = (t) => `${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
+const hhmmss = (iso) => { const t = new Date(iso); return isNaN(t) ? "" : clock(t); };
+
+function eventText(e) {
+  const d = e.details || {};
+  let text = EVENTS[e.name] || e.name;
+  if (e.name === "exposure_saved" && d.frame_number) text += ` ${d.frame_number}장`;
+  if (e.name === "inter_exposure_settle") text += d.settled ? " 완료" : " 시간 초과";
+  if (e.name === "imu_deadline_recovery") {
+    text = (d.cause === "jump" ? "IMU 값 튐" : "IMU 읽기 지연") + " · " + ({ started: "멈춤", succeeded: "복구", failed: "복구 실패", sample_rejected: "다시 튐" }[d.outcome] || d.outcome || "");
+    if (d.cause === "jump" && typeof d.delta_deg === "number") text += ` (${d.delta_deg.toFixed(2)}°)`;
+    if (d.outcome === "failed" && d.error) text += ` — ${d.error}`;
+    return text;
+  }
+  if (e.name === "exposure_saved" && typeof d.requested_exposure_seconds === "number") text += ` (${d.requested_exposure_seconds}초)`;
+  if (e.name === "inter_exposure_correction_skipped" && d.consecutive_failures) text += ` ${d.consecutive_failures}회 연속`;
+  if (d.error) text += ` — ${d.error}`;
+  return text;
+}
+
+function renderSettings(s) {
+  settings = s;
+  $("exp-now").textContent = s.exposure_seconds.toFixed(s.exposure_seconds % 1 ? 1 : 0);
+  $("exp-source").textContent = (s.source === "config.py" ? "config.py 값" : "대시보드에서 저장한 값") +
+    ` · 허용 ${s.min_seconds}~${s.max_seconds}초 · 시퀀스당 ${s.frame_count}장 · config.py 기본 ${s.default_exposure_seconds}초`;
+  const input = $("exp-input");
+  input.min = s.min_seconds; input.max = s.max_seconds;
+  if (!editing) input.value = s.exposure_seconds;
+  $("reset").disabled = s.source === "config.py";
+  const box = $("presets");
+  if (!box.childElementCount) {
+    PRESETS.filter((p) => p >= s.min_seconds && p <= s.max_seconds).forEach((p) => {
+      const b = document.createElement("button"); b.textContent = p + "초";
+      b.onclick = () => { input.value = p; editing = true; apply(); };
+      box.appendChild(b);
+    });
+  }
+}
+
+function render(s) {
+  const st = $("state");
+  st.textContent = STATES[s.state] || s.state || "—";
+  st.className = "badge" + (s.tracking ? " live" : "");
+  if (s.settings) renderSettings(s.settings);
+
+  const q = s.sequence;
+  if (q) {
+    $("frames").textContent = `${q.frames_saved} / ${q.frame_count}장`;
+    $("bar").style.width = (100 * q.frames_saved / q.frame_count) + "%";
+    $("seq-exp").textContent = q.exposure_seconds + "초";
+    $("seq-status").textContent = q.running ? "촬영 중" : (STATUS[q.status] || q.status || "끝");
+  } else {
+    $("frames").textContent = "—"; $("bar").style.width = "0";
+    $("seq-exp").textContent = "—"; $("seq-status").textContent = "시작 전";
+  }
+  const c = s.corrections;
+  $("corr").textContent = c.count + "회";
+  $("corr-fail").textContent = `${c.consecutive_failures} / ${c.max_consecutive_failures}`;
+  $("corr-fail").className = c.consecutive_failures ? "warn" : "";
+  const last = s.session && s.session.last_correction;
+  $("last-corr").textContent = last ? `${deg(last.altitude_error, 3)} / ${deg(last.azimuth_error, 3)}` : "—";
+
+  const p = s.pointing;
+  if (p) {
+    $("t-alt").textContent = deg(p.target_alt); $("c-alt").textContent = deg(p.current_alt);
+    $("t-az").textContent = azDeg(p.target_az); $("c-az").textContent = azDeg(p.current_az);
+    errCell($("e-alt"), p.error_alt, p.alt_tolerance); errCell($("e-az"), p.error_az, p.az_tolerance);
+    $("tol").textContent = `${deg(p.alt_tolerance, 2)} / ${deg(p.az_tolerance, 2)}`;
+  }
+  $("radec").textContent = s.target.ra === null ? "—" : `${deg(s.target.ra, 3)} / ${deg(s.target.dec, 3)}`;
+
+  const i = s.imu;
+  if (!i.enabled) { $("imu-state").textContent = "사용 안 함"; }
+  else {
+    const el = $("imu-state");
+    if (i.fault) { el.textContent = "정지: " + i.fault; el.className = "bad"; }
+    else if (i.recovering) { el.textContent = (i.recovery_cause === "jump" ? "값 튐" : "읽기 지연") + " 복구 중"; el.className = "warn"; }
+    else { el.textContent = "정상"; el.className = "ok"; }
+    $("imu-deadline").textContent = i.deadline_events + "회";
+    $("imu-jump").textContent = i.jump_events + "회";
+    $("imu-rec").textContent = `${i.recovery_successes} / ${i.recovery_failures}`;
+  }
+
+  const list = $("events"), events = (s.session && s.session.events) || [];
+  list.replaceChildren(...(events.length ? events.slice().reverse().map((e) => {
+    const li = document.createElement("li"), t = document.createElement("time"), span = document.createElement("span");
+    t.textContent = hhmmss(e.timestamp_utc); span.textContent = eventText(e);
+    li.append(t, span); return li;
+  }) : [Object.assign(document.createElement("li"), { className: "placeholder", textContent: "기록 없음" })]));
+
+  // The stream only while the preview owns the camera; a capture ends it.
+  const box = $("stream"), img = box.querySelector("img");
+  if (s.camera.streaming && !img) {
+    const el = document.createElement("img"); el.alt = "카메라 영상"; el.src = "/?t=" + Date.now();
+    box.replaceChildren(el);
+  } else if (!s.camera.streaming && img) {
+    img.src = ""; box.replaceChildren(Object.assign(document.createElement("div"),
+      { className: "placeholder", textContent: "촬영 중이거나 영상이 꺼져 있습니다" }));
+  }
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    render(await r.json());
+    lastOk = Date.now();
+    $("conn").innerHTML = '<span class="label">갱신 </span>' + clock(new Date());
+    $("conn").className = "conn";
+  } catch (e) {
+    if (Date.now() - lastOk > 3000) { $("conn").textContent = "연결 끊김"; $("conn").className = "conn lost"; }
+  } finally { setTimeout(poll, 1000); }
+}
+
+async function send(body) {
+  const msg = $("exp-msg");
+  try {
+    const r = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.status);
+    editing = false; renderSettings(data);
+    msg.textContent = (body.reset ? `config.py 값 ${data.exposure_seconds}초로 되돌렸습니다.` : `${data.exposure_seconds}초로 저장했습니다.`) +
+      " 다음 시퀀스부터 적용됩니다."; msg.className = "msg ok";
+  } catch (e) { msg.textContent = "저장 실패: " + e.message; msg.className = "msg err"; }
+}
+function apply() {
+  const v = Number($("exp-input").value);
+  if (!settings) return;
+  if (!Number.isFinite(v) || v < settings.min_seconds || v > settings.max_seconds) {
+    $("exp-msg").textContent = `${settings.min_seconds}~${settings.max_seconds}초 사이로 넣어 주세요.`; $("exp-msg").className = "msg err"; return;
+  }
+  send({ exposure_seconds: v });
+}
+function nudge(d) {
+  const input = $("exp-input"), v = Number(input.value) || 0;
+  input.value = Math.min(settings.max_seconds, Math.max(settings.min_seconds, Math.round(v + d)));
+  editing = true;
+}
+$("apply").onclick = apply;
+$("reset").onclick = () => send({ reset: true });
+$("minus").onclick = () => nudge(-1);
+$("plus").onclick = () => nudge(1);
+$("exp-input").addEventListener("input", () => { editing = true; });
+$("exp-input").addEventListener("keydown", (e) => { if (e.key === "Enter") apply(); });
+$("night").onclick = () => { document.body.classList.toggle("night"); localStorage.setItem("night", document.body.classList.contains("night") ? "1" : ""); };
+if (localStorage.getItem("night")) document.body.classList.add("night");
+poll();
+</script>
+</body>
+</html>

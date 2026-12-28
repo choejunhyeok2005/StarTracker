@@ -69,6 +69,22 @@ class TrackingLogger:
             self._active = True
             self._write_locked()
 
+    def snapshot(self, limit: int = 10) -> dict:
+        """Copy of the current session summary and its latest events."""
+
+        with self._lock:
+            data = self._tracking_data
+            return {
+                "active": self._active,
+                "session_id": data.get("session_id"),
+                "status": data.get("status"),
+                "events": [dict(event) for event in data.get("events", [])[-limit:]],
+                "corrections": len(data.get("corrections", [])),
+                "last_correction": (dict(data["corrections"][-1])
+                                    if data.get("corrections") else None),
+                "final_images": list(data.get("final_images", [])),
+            }
+
     def record_event(
         self,
         name: str,

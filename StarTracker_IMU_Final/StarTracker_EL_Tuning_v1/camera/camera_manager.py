@@ -146,6 +146,23 @@ class CameraManager:
 
             print("[Camera] Streaming stopped")
 
+    def is_streaming(self) -> bool:
+        """True while the preview stream owns the camera."""
+
+        return bool(self._streaming)
+
+    def _release_stream_locked(self) -> None:
+        """A capture is taking the camera: end the preview stream first.
+
+        Called with _camera_lock held. Without this, an open MJPEG client keeps
+        calling capture_array() on a camera configured (or stopped) for a
+        still, competing with the capture for the lock.
+        """
+
+        if self._streaming:
+            self._streaming = False
+            print("[Camera] Streaming stopped for capture")
+
     def generate_frames(self):
         """Flask MJPEG 스트림용 제너레이터."""
         import cv2
@@ -223,6 +240,7 @@ class CameraManager:
 
         with self._camera_lock:
             # 스트리밍 설정이 적용되어 있으면 Plate Solving 설정으로 변경
+            self._release_stream_locked()
             self._long_exposure_settings = None
             try:
                 if self.camera.started:
@@ -372,6 +390,7 @@ class CameraManager:
         )
 
         with self._camera_lock:
+            self._release_stream_locked()
             settings = (exposure_microseconds, config.LONG_EXPOSURE_ANALOGUE_GAIN)
             # A running sensor is part-way through a frame that began before
             # this call. Stop it so the saved frame is a fresh one (see below).
@@ -439,6 +458,7 @@ class CameraManager:
 
         with self._camera_lock:
             self._long_exposure_settings = None
+            self._streaming = False
 
             if self.camera is None:
                 return

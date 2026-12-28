@@ -25,3 +25,4 @@ data/kalman_demo/
 .pytest_cache/
 .lgd-nfy0
 *.before_*
+data/capture_settings.json

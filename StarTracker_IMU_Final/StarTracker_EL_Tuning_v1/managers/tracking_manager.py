@@ -119,6 +119,8 @@ class TrackingManager:
         # estimate already showed (see _solve_exposure).
         self._exposure_samples = None
         self._exposure_sample_lock = threading.Lock()
+        # Progress of the running pipelined sequence, for the web dashboard.
+        self.sequence_progress = None
         self._applied_offset = (0.0, 0.0)
 
         # 최초 Plate Solving 중의 시작 작업 취소 제어
@@ -696,6 +698,9 @@ class TrackingManager:
             exposure = float(config.PIPELINED_EXPOSURE_SECONDS)
             if count < 1 or exposure <= 0:
                 raise ValueError("Exposure time and frame count must be positive.")
+            # The exposure is fixed for this sequence; a dashboard change applies to the next.
+            self.sequence_progress = {"exposure_seconds": exposure, "frame_count": count,
+                                      "frames_saved": 0, "running": True}
             settle_timeout = config.PIPELINED_SETTLE_TIMEOUT_SECONDS
             required_samples = config.PIPELINED_SETTLE_SAMPLES
             if wait_for_settle and (settle_timeout <= 0 or required_samples < 1):
@@ -758,6 +763,7 @@ class TrackingManager:
                     samples = self._set_exposure_sampling(False)
                 returned = time.monotonic()
                 paths.append(path)
+                self.sequence_progress["frames_saved"] = len(paths)
                 ended = self._get_observation_time()
                 metadata = getattr(self.camera, "last_exposure_metadata", None) or {}
                 midpoint = started + (ended - started) / 2
@@ -793,6 +799,10 @@ class TrackingManager:
                            timestamp_utc=self._current_time_iso(),
                            details={"error": str(error), "saved_frames": len(paths)})
         finally:
+            progress = getattr(self, "sequence_progress", None)
+            if progress is not None:
+                progress["running"] = False
+                progress["status"] = status
             self._set_exposure_sampling(False)
             self.stop_event.set()
             self.is_tracking = False

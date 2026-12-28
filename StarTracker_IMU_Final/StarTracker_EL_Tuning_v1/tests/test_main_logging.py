@@ -23,6 +23,8 @@ class MainLoggingTests(unittest.TestCase):
         fake_flask = types.ModuleType("flask")
         fake_flask.Flask = object
         fake_flask.Response = object
+        fake_flask.jsonify = object
+        fake_flask.request = object()
 
         with patch.dict(
             sys.modules,

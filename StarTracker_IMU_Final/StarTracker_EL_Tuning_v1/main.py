@@ -35,6 +35,7 @@ from managers.lcd_manager import install_print_hook, lcd_manager, restore_print_
 from managers.sensor_manager import SensorManager
 from managers.state_manager import SystemState
 from managers.tracking_manager import TrackingManager
+from services.capture_settings import CaptureSettings
 from services.web_server import create_streaming_app
 
 
@@ -115,6 +116,8 @@ async def run_star_tracker() -> None:
     compass = CompassManager()
     camera = tracking.camera
     session = SessionController(tracking, ble)
+    # Loads a saved dashboard exposure before any sequence can start.
+    capture_settings = CaptureSettings()
     reconnect_task = None
 
     install_print_hook()
@@ -234,9 +237,15 @@ async def run_star_tracker() -> None:
             f"{_stream_display_ip()}:"
             f"{config.STREAMING_SERVER_PORT}/"
         )
+        print(
+            f"[Main] Dashboard available at http://"
+            f"{_stream_display_ip()}:"
+            f"{config.STREAMING_SERVER_PORT}/ui"
+        )
 
         # Flask 서버를 별도 스레드에서 실행
-        flask_app = create_streaming_app(camera)
+        flask_app = create_streaming_app(camera, tracking=tracking,
+                                         settings=capture_settings)
 
         def run_flask():
             # 0.0.0.0에 바인드 (모든 인터페이스)하되, 출력 메시지에서는 사용자 설정 IP 사용
