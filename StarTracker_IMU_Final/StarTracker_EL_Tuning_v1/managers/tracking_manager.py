@@ -113,6 +113,14 @@ class TrackingManager:
         self._capture_settle_condition = threading.Condition()
         self._capture_settle_streak = 0
 
+        # Pointing-estimate error (estimate - target) sampled while a frame is
+        # open, minus this manager's own reference shifts. A plate solution
+        # then corrects the estimate's bias instead of re-adding the error the
+        # estimate already showed (see _solve_exposure).
+        self._exposure_samples = None
+        self._exposure_sample_lock = threading.Lock()
+        self._applied_offset = (0.0, 0.0)
+
         # 최초 Plate Solving 중의 시작 작업 취소 제어
         self._start_cancel_event = threading.Event()
 
@@ -470,13 +478,18 @@ class TrackingManager:
                 )
 
                 sample_settle = self._capture_settling.is_set()
-                imu = self.motor.imu_feedback if sample_settle else None
+                sample_exposure = self._exposure_samples is not None
+                imu = (getattr(self.motor, "imu_feedback", None)
+                       if sample_settle or sample_exposure else None)
                 prior_imu_time = imu.last_sample_time if imu is not None else None
                 self.motor.update()
-                if sample_settle:
+                if sample_settle or sample_exposure:
                     fresh = (imu is None or (imu.recovery_started is None and
                              imu.last_sample_time is not None and imu.last_sample_time != prior_imu_time))
-                    self._record_capture_settle_sample(target_alt, target_az, fresh=fresh)
+                    if sample_settle:
+                        self._record_capture_settle_sample(target_alt, target_az, fresh=fresh)
+                    if sample_exposure and fresh:
+                        self._record_exposure_sample(target_alt, target_az)
 
             except Exception as error:
                 print(f"[Tracking] Tracking Loop Error: {error}")
@@ -538,6 +551,47 @@ class TrackingManager:
                 self._capture_settle_streak = 0
             self._capture_settle_condition.notify()
 
+    def _record_exposure_sample(self, target_alt, target_az):
+        """Store one (time, estimate - target - own shift) sample of an open frame."""
+        with self._exposure_sample_lock:
+            if self._exposure_samples is None:
+                return
+            shift_alt, shift_az = self._applied_offset
+            self._exposure_samples.append((
+                time.monotonic(),
+                self.motor.current_alt - target_alt - shift_alt,
+                -self._shortest_azimuth_error(target_az, self.motor.current_az) - shift_az,
+            ))
+
+    def _set_exposure_sampling(self, enabled):
+        """Start collecting samples (enabled) or stop and return them."""
+        with self._exposure_sample_lock:
+            samples = self._exposure_samples
+            self._exposure_samples = [] if enabled else None
+        return samples
+
+    @staticmethod
+    def _exposure_estimate_error(samples, returned, midpoint_age, exposure_seconds):
+        """Mean (estimate - target - own shift) over the sensor exposure.
+
+        `returned` is time.monotonic() when the capture call returned and
+        `midpoint_age` how long before that the exposure midpoint was. Samples
+        from the hold before the sensor started are left out; if no sample lies
+        inside the exposure window, every hold sample is used.
+        Returns (alt, az, sample_count), or None without samples.
+        """
+        if not samples:
+            return None
+        window = samples
+        if midpoint_age is not None and exposure_seconds > 0:
+            middle, half = returned - midpoint_age, exposure_seconds / 2
+            inside = [s for s in samples if middle - half <= s[0] <= middle + half]
+            if inside:
+                window = inside
+        count = len(window)
+        return (sum(s[1] for s in window) / count,
+                sum(s[2] for s in window) / count, count)
+
     def _wait_for_capture_settle(self, timeout, required_samples):
         deadline = time.monotonic() + timeout
         with self._capture_settle_condition:
@@ -556,8 +610,18 @@ class TrackingManager:
                 self._capture_settling.clear()
 
     def _solve_exposure(self, frame):
-        """Correct from a saved exposure and report whether the offset was applied."""
-        path, observation_time, frame_number = frame
+        """Correct from a saved exposure and report whether the offset was applied.
+
+        frame is (path, midpoint time, number[, estimate error]). The plate
+        solution gives the true pointing error at the midpoint. The estimate
+        error is what the position estimate itself showed during the exposure
+        (estimate - target, minus earlier own shifts). Shifting the estimate by
+        the difference removes only its bias, so the PID does not chase an
+        error the estimate already showed a second time. Without samples, the
+        estimate is assumed to have been on target (the earlier behaviour).
+        """
+        path, observation_time, frame_number = frame[:3]
+        estimate_error = frame[3] if len(frame) > 3 else None
         try:
             result = self.platesolver.solve(path)
             if self.stop_event.is_set():
@@ -580,7 +644,15 @@ class TrackingManager:
             with self._state_lock:
                 if self.stop_event.is_set():
                     return False
-                self.motor.apply_position_offset(-alt_error, -az_error)
+                with self._exposure_sample_lock:
+                    shift_alt, shift_az = self._applied_offset
+                    if estimate_error is None:
+                        alt_offset, az_offset = -alt_error, -az_error
+                    else:
+                        alt_offset = -alt_error - estimate_error[0] - shift_alt
+                        az_offset = -az_error - estimate_error[1] - shift_az
+                    self.motor.apply_position_offset(alt_offset, az_offset)
+                    self._applied_offset = (shift_alt + alt_offset, shift_az + az_offset)
                 self.correction_count += 1
                 self.consecutive_correction_failures = 0
             self._safe_log(
@@ -592,10 +664,14 @@ class TrackingManager:
             self._safe_log(self.logger.record_correction, {
                 "after_frame": frame_number, "image_path": path,
                 "altitude_error": alt_error, "azimuth_error": az_error,
+                "altitude_estimate_shift": alt_offset, "azimuth_estimate_shift": az_offset,
+                "estimate_samples": 0 if estimate_error is None else estimate_error[2],
                 "correction_number": self.correction_count,
             })
             print(f"[Tracking] Exposure {frame_number} corrected: "
-                  f"ALT={alt_error:.4f}, AZ={az_error:.4f} deg")
+                  f"ALT={alt_error:.4f}, AZ={az_error:.4f} deg "
+                  f"(estimate shifted ALT={alt_offset:+.4f}, AZ={az_offset:+.4f}; "
+                  f"{0 if estimate_error is None else estimate_error[2]} samples)")
             return True
         except Exception as error:
             self._safe_log(
@@ -637,9 +713,16 @@ class TrackingManager:
                         if self.stop_event.is_set():
                             break
                         if not solved:
-                            status = "inter_exposure_solve_failed"
-                            self.stop_reason = status
-                            break
+                            # Keep shooting uncorrected; _record_correction_failure
+                            # stops the session after MAX_CONSECUTIVE_CORRECTION_FAILURES.
+                            print(f"[Tracking] Frame {number - 1} not corrected "
+                                  f"(solve failed); continuing with exposure {number}.")
+                            self._safe_log(
+                                self.logger.record_event, name="inter_exposure_correction_skipped",
+                                timestamp_utc=self._current_time_iso(),
+                                details={"after_frame": number - 1,
+                                         "consecutive_failures": self.consecutive_correction_failures},
+                            )
                         print(f"[Tracking] Waiting for pointing to settle after frame {number - 1}")
                         settled = self._wait_for_capture_settle(settle_timeout, required_samples)
                         self._safe_log(
@@ -663,6 +746,7 @@ class TrackingManager:
                         future.result()
                     future = worker.submit(self._solve_exposure, previous_frame)
                 started = self._get_observation_time()
+                self._set_exposure_sampling(True)
                 self._set_exposure_hold(True)
                 try:
                     path = self.camera.capture_long_exposure(
@@ -671,6 +755,8 @@ class TrackingManager:
                     )
                 finally:
                     self._set_exposure_hold(False)
+                    samples = self._set_exposure_sampling(False)
+                returned = time.monotonic()
                 paths.append(path)
                 ended = self._get_observation_time()
                 metadata = getattr(self.camera, "last_exposure_metadata", None) or {}
@@ -678,7 +764,11 @@ class TrackingManager:
                 midpoint_age = getattr(self.camera, "last_exposure_midpoint_age_seconds", None)
                 if midpoint_age is not None:
                     midpoint = ended - midpoint_age / 86400.0
-                previous_frame = (path, midpoint, number)
+                exposure_seconds = (metadata["ExposureTime"] / 1_000_000
+                                    if "ExposureTime" in metadata else exposure)
+                estimate_error = self._exposure_estimate_error(
+                    samples, returned, midpoint_age, exposure_seconds)
+                previous_frame = (path, midpoint, number, estimate_error)
                 self._safe_log(
                     self.logger.record_event, name="exposure_saved",
                     timestamp_utc=self._time_to_iso(midpoint),
@@ -690,7 +780,9 @@ class TrackingManager:
             if future is not None:
                 future.result()
             if self.stop_event.is_set():
-                status = "capture_cancelled"
+                status = ("correction_failures"
+                          if getattr(self, "stop_reason", None) == "correction_failures"
+                          else "capture_cancelled")
             elif status == "completed":
                 self.capture_completed = True
                 self.stop_reason = "completed"
@@ -701,6 +793,7 @@ class TrackingManager:
                            timestamp_utc=self._current_time_iso(),
                            details={"error": str(error), "saved_frames": len(paths)})
         finally:
+            self._set_exposure_sampling(False)
             self.stop_event.set()
             self.is_tracking = False
             self.motor.stop()
