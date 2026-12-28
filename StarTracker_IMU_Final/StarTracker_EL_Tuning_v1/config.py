@@ -173,9 +173,15 @@ IMU_GYRO_CALIBRATION_MAX_TILT_RANGE = 0.80  # prior stationary trial override
 IMU_GYRO_CALIBRATION_MAX_BIAS_DPS = 5.0
 # MATLAB trial gains selected for fewer IMU deadline resets and lower error.
 # EL stops at stop_tolerance and resumes above tolerance (degrees).
+# 2026-12-28: 0.150/0.135 -> 0.10/0.06 (18/11 px at 20.17"/px). On 2026-11-20
+# the filtered IMU EL noise had a std of about 0.02 deg. stop_tolerance is
+# 3x that, so noise cannot keep the PID running; the restart band sits 2x
+# above it. The slower IMU wander (about 0.05 deg per 5 s) is not
+# controllable here, so going much lower mostly chases IMU error.
+# Not yet verified on hardware.
 IMU_TRACKING_PID = dict(kp=0.315, ki=0.005, kd=0.125, max_speed=0.05,
-                        max_acceleration=0.20, tolerance=0.150,
-                        stop_tolerance=0.135)
+                        max_acceleration=0.20, tolerance=0.10,
+                        stop_tolerance=0.06)
 # Sidereal feedforward: step both axes by the target's own Alt/Az change each
 # update, so feedback only trims residual error (matlab/compare_tracking_strategies.m).
 TRACKING_FEEDFORWARD_ENABLED = True
