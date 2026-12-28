@@ -1,4 +1,5 @@
-scenario,status,frames_saved,exposure_s,solve_s,settle_s,settle_timeouts,elapsed_s
-8 s solve and 0.30 deg correction,completed,6,60,40,7.25,0,107.25
-Solver over limit,solve_timeout,1,10,20,0,0,30
-1.60 deg first EL correction,completed,6,60,40,33.5,1,133.5
+scenario,status,frames_saved,exposure_s,solve_s,settle_s,settle_timeouts,corrections_skipped,elapsed_s
+8 s solve and 0.30 deg correction,completed,6,60,40,21.8,0,0,121.8
+First solve over limit,completed,6,60,152,18.4,0,1,230.4
+First 3 solves over limit,correction_failures,3,30,360,0.5,0,3,390.5
+1.60 deg first EL correction,completed,6,60,40,46.05,1,0,146.05

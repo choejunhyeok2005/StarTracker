@@ -26,7 +26,13 @@ function runPiTests(project, scriptDir)
     slowSolver = solverTimes;
     slowSolver(1) = p.solveTimeout + 1;
     late = captureSequence(p, slowSolver, altOffsets);
-    assert(late.status == "solve_timeout" && late.frames_saved == 1);
+    % A failed solve skips only that correction (2026-12-28).
+    assert(late.status == "completed" && late.frames_saved == p.frames && late.corrections_skipped == 1);
+    assert(p.frames - 1 >= p.maxCorrectionFailures);
+    repeated = solverTimes;
+    repeated(1:p.maxCorrectionFailures) = p.solveTimeout + 1;
+    failing = captureSequence(p, repeated, altOffsets);
+    assert(failing.status == "correction_failures" && failing.frames_saved == p.maxCorrectionFailures);
     largeCorrection = altOffsets;
     largeCorrection(1) = 1.6;
     [unsettled, timeoutTimeline] = captureSequence(p, solverTimes, largeCorrection);
@@ -34,8 +40,9 @@ function runPiTests(project, scriptDir)
     assert(unsettled.settle_timeouts >= 1);
     secondExposure = timeoutTimeline.start_s(timeoutTimeline.frame == 2 & timeoutTimeline.stage == "exposure");
     assert(abs(secondExposure - (p.exposure + solverTimes(1) + p.settleTimeout)) < 1e-8);
-    scenarios = addvars(struct2table([normal; late; unsettled]), ...
-        ["8 s solve and 0.30 deg correction"; "Solver over limit"; "1.60 deg first EL correction"], ...
+    scenarios = addvars(struct2table([normal; late; failing; unsettled]), ...
+        ["8 s solve and 0.30 deg correction"; "First solve over limit"; ...
+         sprintf("First %d solves over limit", p.maxCorrectionFailures); "1.60 deg first EL correction"], ...
         'Before', 1, 'NewVariableNames', 'scenario');
 
     out = fullfile(scriptDir, "startracker_pi_matlab_results");
@@ -57,13 +64,14 @@ function p = loadSettings(configFile)
     txt = fileread(configFile);
     names = {'dt','maxSteps','pulseDelay','minAlt','maxAlt','qAngle','qBias','rAngle', ...
         'initialBiasVariance','stallSeconds','stallCommand','stallMovement','azTolerance', ...
-        'frames','exposure','solveTimeout','settleTimeout','settleSamples'};
+        'frames','exposure','solveTimeout','settleTimeout','settleSamples','maxCorrectionFailures'};
     keys = {'TRACKING_INTERVAL','MAX_STEP_PER_UPDATE','MOTOR_PULSE_DELAY','MIN_ALTITUDE', ...
         'MAX_ALTITUDE','IMU_KALMAN_Q_ANGLE','IMU_KALMAN_Q_BIAS','IMU_KALMAN_R_ANGLE', ...
         'IMU_KALMAN_INITIAL_BIAS_VARIANCE','IMU_TRACKING_STALL_SECONDS', ...
         'IMU_TRACKING_STALL_COMMAND_DEG','IMU_TRACKING_STALL_MOVEMENT_DEG', ...
         'ANGLE_TOLERANCE','PIPELINED_FRAME_COUNT','PIPELINED_EXPOSURE_SECONDS', ...
-        'PLATE_SOLVE_TIMEOUT','PIPELINED_SETTLE_TIMEOUT_SECONDS','PIPELINED_SETTLE_SAMPLES'};
+        'PLATE_SOLVE_TIMEOUT','PIPELINED_SETTLE_TIMEOUT_SECONDS','PIPELINED_SETTLE_SAMPLES', ...
+        'MAX_CONSECUTIVE_CORRECTION_FAILURES'};
     for i = 1:numel(keys)
         p.(names{i}) = readNumber(txt, ['(?m)^' keys{i} '\s*=\s*'], keys{i});
     end
@@ -239,6 +247,8 @@ function [result, timeline] = captureSequence(p, solveTimes, altOffsets)
     [s, ~] = updateAxis(s, 0, 40, p);
     frames = 0;
     settleTimeouts = 0;
+    failures = 0;   % consecutive failed solves, as _record_correction_failure
+    skipped = 0;
     times = zeros(3*p.frames - 2, 3);
     stages = strings(size(times, 1), 1);
     event = 0;
@@ -259,13 +269,20 @@ function [result, timeline] = captureSequence(p, solveTimes, altOffsets)
         times(event, :) = [frame, started, tick*p.dt];
         stages(event) = "solve";
         if solveTimes(frame) > p.solveTimeout
-            status = "solve_timeout";
-            break;
+            % No correction; the session stops after too many in a row.
+            failures = failures + 1;
+            skipped = skipped + 1;
+            if failures >= p.maxCorrectionFailures
+                status = "correction_failures";
+                break;
+            end
+        else
+            failures = 0;
+            s.offset = s.offset - altOffsets(frame);
+            s.az = mod(s.az - 0.06, 360);
+            s.pid = resetPid();
+            s.watch = [];
         end
-        s.offset = s.offset - altOffsets(frame);
-        s.az = mod(s.az - 0.06, 360);
-        s.pid = resetPid();
-        s.watch = [];
         started = tick * p.dt;
         [s, tick, stable] = trackFor(s, tick, p.settleTimeout, true, p);
         event = event + 1;
@@ -279,7 +296,7 @@ function [result, timeline] = captureSequence(p, solveTimes, altOffsets)
         stages(1:event), 'NewVariableNames', 'stage');
     result = struct('status', status, 'frames_saved', frames, 'exposure_s', frames*p.exposure, ...
         'solve_s', durationOf(timeline, "solve"), 'settle_s', durationOf(timeline, "settle"), ...
-        'settle_timeouts', settleTimeouts, 'elapsed_s', tick*p.dt);
+        'settle_timeouts', settleTimeouts, 'corrections_skipped', skipped, 'elapsed_s', tick*p.dt);
 end
 
 function duration = durationOf(timeline, stage)
