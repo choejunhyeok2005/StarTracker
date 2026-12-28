@@ -31,6 +31,15 @@ class DeadlineRecoveryTests(unittest.TestCase):
         self.plant.time += 0.05
         self.motor.update()
 
+    def jumped(self):
+        return AltitudeSample(70, self.plant.time, 0.12)
+
+    @staticmethod
+    def sequence(*readers):
+        """Each read uses the next reader; the last one repeats."""
+        queue = list(readers)
+        return lambda: (queue.pop(0) if len(queue) > 1 else queue[0])()
+
     def slow(self):
         self.plant.time += 1.0
         raise IMUReadDeadlineError("IMU read exceeded control deadline (1000 > 150 ms)")
@@ -86,11 +95,84 @@ class DeadlineRecoveryTests(unittest.TestCase):
         self.drive.assert_not_called()
         self.assertEqual(self.motor.mode, MotorMode.STOP)
 
-    def test_jump_after_long_gap_is_not_accepted_as_recovery(self):
+    def test_jump_after_deadline_is_not_accepted_as_recovery(self):
         self.begin_recovery()
-        self.sensor.read.side_effect = lambda: AltitudeSample(70, self.plant.time, 0.12)
-        with self.assertRaisesRegex(RuntimeError, "jumped"):
+        self.sensor.read.side_effect = self.jumped
+        with self.assertRaisesRegex(RuntimeError, "jumped.*budget exhausted"):
+            for _ in range(config.IMU_DEADLINE_RECOVERY_ATTEMPTS):
+                self.tick()
+        self.drive.assert_not_called()
+        self.assertEqual(self.motor.mode, MotorMode.STOP)
+
+    def test_single_jumped_sample_is_discarded_and_tracking_resumes(self):
+        f = self.motor.imu_feedback
+        self.tick()
+        self.drive.reset_mock()
+        f.kalman.initialize = Mock(wraps=f.kalman.initialize)
+        self.sensor.read.side_effect = self.sequence(self.jumped, self.fresh)
+        self.tick()
+        self.drive.assert_not_called()
+        self.assertIsNone(f.fault)
+        self.assertEqual(self.motor.mode, MotorMode.TRACKING)
+        self.assertEqual((f.recovery_cause, f.jump_events, f.deadline_events), ("jump", 1, 0))
+        self.assertAlmostEqual(f.last_raw, 47)
+        self.tick()
+        self.tick()
+        self.assertIsNone(f.recovery_started)
+        self.drive.assert_not_called()
+        self.tick()
+        self.drive.assert_called_once()
+        self.assertIsNone(f.fault)
+        # Only one sample was missing, so the filter kept running.
+        f.kalman.initialize.assert_not_called()
+
+    def test_deadline_recovery_still_restarts_the_filter(self):
+        f = self.motor.imu_feedback
+        f.kalman.initialize = Mock(wraps=f.kalman.initialize)
+        self.begin_recovery()
+        self.sensor.read.side_effect = self.fresh
+        self.tick()
+        f.kalman.initialize.assert_called_once()
+
+    def test_jump_events_record_the_rejected_sample(self):
+        f = self.motor.imu_feedback
+        events = []
+        f.recovery_callback = events.append
+        self.tick()
+        self.sensor.read.side_effect = self.sequence(self.jumped, self.fresh)
+        for _ in range(3):
             self.tick()
+        self.assertEqual([e["outcome"] for e in events], ["started", "succeeded"])
+        self.assertEqual({e["cause"] for e in events}, {"jump"})
+        self.assertEqual(events[0]["raw_angle_deg"], 70)
+        self.assertAlmostEqual(events[0]["last_accepted_angle_deg"], 47)
+        self.assertAlmostEqual(events[0]["delta_deg"], 23)
+        self.assertIn("jumped", events[0]["error"])
+
+    def test_repeated_jumps_stop_after_the_retry_budget(self):
+        f = self.motor.imu_feedback
+        events = []
+        f.recovery_callback = events.append
+        self.tick()
+        self.drive.reset_mock()
+        self.sensor.read.side_effect = self.jumped
+        for _ in range(config.IMU_DEADLINE_RECOVERY_ATTEMPTS):
+            self.tick()
+        with self.assertRaisesRegex(RuntimeError, "jumped.*budget exhausted"):
+            self.tick()
+        self.drive.assert_not_called()
+        self.assertEqual(self.motor.mode, MotorMode.STOP)
+        with self.assertRaisesRegex(RuntimeError, "latched"):
+            self.motor.resume()
+        self.assertEqual([e["outcome"] for e in events],
+                         ["started"] + ["sample_rejected"] * config.IMU_DEADLINE_RECOVERY_ATTEMPTS
+                         + ["failed"])
+
+    def test_reference_jump_still_latches_without_auto_recovery(self):
+        self.sensor.read.side_effect = self.jumped
+        with self.assertRaisesRegex(RuntimeError, "jumped"):
+            self.motor.set_current_position(40, 0)
+        self.assertIn("jumped", self.motor.imu_feedback.fault)
         self.drive.assert_not_called()
 
     def test_recovery_preserves_altitude_limits(self):

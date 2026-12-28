@@ -137,8 +137,13 @@ class IMUFeedbackTests(unittest.TestCase):
     def test_jump_rejected_before_motion(self):
         self.sensor.read = lambda: AltitudeSample(70, self.plant.time)
         self.motor.set_target(41, 0)
-        with self.assertRaisesRegex(RuntimeError, "jumped"):
+        # Each jumped sample is discarded and read again; a jump that persists
+        # through the retry budget stops tracking without any motion.
+        self.tick(config.IMU_DEADLINE_RECOVERY_ATTEMPTS)
+        with self.assertRaisesRegex(RuntimeError, "jumped.*budget exhausted"):
             self.tick()
+        self.assertEqual((self.plant.alt, self.plant.az), (40, 359.8))
+        self.assertEqual(self.motor.mode, MotorMode.STOP)
 
     def test_nan_rejected(self):
         self.sensor.read = lambda: AltitudeSample(math.nan, self.plant.time)

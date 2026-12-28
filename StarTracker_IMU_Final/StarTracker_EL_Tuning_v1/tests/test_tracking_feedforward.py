@@ -125,8 +125,24 @@ class IMUFeedforwardHoldTests(unittest.TestCase):
         self.motor.set_exposure_hold(True)
         self.tick(40.0, 359.8)
         self.sensor.read = lambda: AltitudeSample(70, self.plant.time)
-        with self.assertRaisesRegex(RuntimeError, "jumped"):
+        for _ in range(config.IMU_DEADLINE_RECOVERY_ATTEMPTS):
             self.tick(40.0, 359.8)
+        with self.assertRaisesRegex(RuntimeError, "jumped.*budget exhausted"):
+            self.tick(40.0, 359.8)
+        self.assertEqual(self.motor.mode, MotorMode.STOP)
+
+    def test_hold_survives_one_jumped_sample(self):
+        self.motor.set_exposure_hold(True)
+        self.tick(40.0, 359.8)
+        real = self.sensor.read
+        reads = iter([lambda: AltitudeSample(70, self.plant.time)])
+        self.sensor.read = lambda: next(reads, real)()
+        for tick in range(1, 6):
+            self.tick(40.0 + tick * RATE, 359.8 + tick * RATE)
+        self.assertEqual(self.motor.mode, MotorMode.TRACKING)
+        self.assertIsNone(self.motor.imu_feedback.fault)
+        self.assertEqual(self.motor.imu_feedback.jump_events, 1)
+        self.assertIsNone(self.motor.imu_feedback.recovery_started)
 
 
 class ExposureHoldSequenceTests(unittest.TestCase):
