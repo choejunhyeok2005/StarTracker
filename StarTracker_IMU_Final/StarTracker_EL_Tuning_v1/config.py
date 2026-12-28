@@ -46,6 +46,12 @@ STEP_ANGLE = (
 # 약 960 steps/degree
 STEPS_PER_DEGREE = 1.0 / STEP_ANGLE
 
+# 축별 실측 배율: 1펄스에 실제 출력축이 움직이는 각도 / STEP_ANGLE.
+# calibrate_steps.py가 출력하는 ratio 값을 그대로 넣는다. 1.0 = 계산값 그대로.
+# 예: AZ가 계산보다 2배 움직이면 AZ_STEP_RATIO = 2.0
+ALT_STEP_RATIO = 1.0
+AZ_STEP_RATIO = 1.0
+
 
 # =========================================================
 # Motor GPIO
@@ -165,10 +171,27 @@ IMU_GYRO_CALIBRATION_SETTLE = 0.25
 IMU_GYRO_CALIBRATION_MAX_STD_DPS = 0.30
 IMU_GYRO_CALIBRATION_MAX_TILT_RANGE = 0.80  # prior stationary trial override
 IMU_GYRO_CALIBRATION_MAX_BIAS_DPS = 5.0
-# Provisional hardware trial gains from the latest completed 3-cycle run.
-# See TUNING_STATUS.md; repeated stall behavior means these are not certified.
-IMU_TRACKING_PID = dict(kp=0.4, ki=0.002, kd=0.1, max_speed=0.05,
-                        max_acceleration=0.20, tolerance=0.15)
+# MATLAB trial gains selected for fewer IMU deadline resets and lower error.
+# EL stops at stop_tolerance and resumes above tolerance (degrees).
+# 2026-12-28: 0.150/0.135 -> 0.10/0.06 (18/11 px at 20.17"/px). On 2026-11-20
+# the filtered IMU EL noise had a std of about 0.02 deg. stop_tolerance is
+# 3x that, so noise cannot keep the PID running; the restart band sits 2x
+# above it. The slower IMU wander (about 0.05 deg per 5 s) is not
+# controllable here, so going much lower mostly chases IMU error.
+# Not yet verified on hardware.
+IMU_TRACKING_PID = dict(kp=0.315, ki=0.005, kd=0.125, max_speed=0.05,
+                        max_acceleration=0.20, tolerance=0.10,
+                        stop_tolerance=0.06)
+# Sidereal feedforward: step both axes by the target's own Alt/Az change each
+# update, so feedback only trims residual error (matlab/compare_tracking_strategies.m).
+TRACKING_FEEDFORWARD_ENABLED = True
+# A larger target change between two updates is a new target or slew, not
+# sidereal motion; it is left to feedback instead of being fed forward.
+TRACKING_FEEDFORWARD_MAX_STEP_DEG = 0.05
+# During each long exposure drive feedforward only: no IMU EL PID and no AZ
+# tolerance correction, so IMU noise cannot move the image. Safety reads,
+# limits, stall and deadline handling still run.
+TRACKING_HOLD_FEEDBACK_DURING_EXPOSURE = True
 IMU_TRACKING_FILTER_TAU = 0.25  # seconds; first-order low-pass on gravity tilt
 IMU_TRACKING_MAX_READ_SECONDS = 0.15
 # Tracking-only recovery: withhold both axes until fresh readings agree.
@@ -262,6 +285,12 @@ CAMERA_WARMUP_SECONDS = 2.0
 # 노출과 Gain 설정 후 적용 대기 시간
 CAMERA_CONTROL_SETTLE_SECONDS = 0.5
 
+# 요청한 노출과 실제 프레임 노출(metadata ExposureTime)의 허용 오차 비율.
+# 벗어난 프레임(이전 설정으로 찍힌 프레임)은 버리고 다시 받는다.
+CAMERA_EXPOSURE_RELATIVE_TOLERANCE = 0.01
+# 맞는 프레임을 기다리는 최대 시간 = 3 x 노출 + 이 여유값(초)
+CAMERA_CAPTURE_TIMEOUT_MARGIN_SECONDS = 30.0
+
 
 # =========================================================
 # Plate Solving Image Capture
@@ -305,10 +334,14 @@ FINAL_FRAME_COUNT = 3
 
 # Start long exposures immediately after the initial target solve.
 PIPELINED_CAPTURE_ENABLED = True
-PIPELINED_EXPOSURE_SECONDS = 30.0
-PIPELINED_FRAME_COUNT = 3
+PIPELINED_EXPOSURE_SECONDS = 10.0
+PIPELINED_FRAME_COUNT = 6
 # True: the last exposure has no solve/correction running alongside it.
 PIPELINED_SKIP_FINAL_CORRECTION = True
+# Solve the previous frame and wait for pointing to settle before the next exposure.
+PIPELINED_WAIT_FOR_SETTLE = True
+PIPELINED_SETTLE_TIMEOUT_SECONDS = 30.0
+PIPELINED_SETTLE_SAMPLES = 5
 EXIT_AFTER_CAPTURE = True
 
 # 각 장노출 프레임이 저장된 뒤 다음 프레임을 시작하기 전 대기시간.
@@ -338,7 +371,7 @@ PLATE_SCALE_HIGH = 30.0
 PLATE_DOWNSAMPLE = 4
 
 # solve-field 최대 실행 대기 시간
-PLATE_SOLVE_TIMEOUT = 25.0
+PLATE_SOLVE_TIMEOUT = 120.0
 
 
 # =========================================================
@@ -374,7 +407,7 @@ MAGNETIC_DECLINATION = 8.0  # 한국 자기편각 (도)
 COMPASS_STEP_PIN = 10  # STEP 신호 핀
 COMPASS_DIR_PIN = 9  # DIR 신호 핀
 COMPASS_EN_PIN = 25  # ENABLE 핀
-COMPASS_CALIBRATION_ENABLED = False
+COMPASS_CALIBRATION_ENABLED =False
 
 MOTOR_STEPS_PER_REV = 400
 MICROSTEP = 32

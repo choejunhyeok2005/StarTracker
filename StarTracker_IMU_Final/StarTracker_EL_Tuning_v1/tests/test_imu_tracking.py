@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import config
 from controllers.motor_controller import MotorController, MotorMode
+from controllers.position_pid import PositionPID
 from hardware.imu import AltitudeSample, IMUAltitudeSensor, IMUReadError
 from simulate_control import SimulatedMount
 from simulate_imu_control import SimulatedIMU, run_demo
@@ -45,6 +46,61 @@ class IMUFeedbackTests(unittest.TestCase):
         # only in the simulated plant, not fed back into the AZ controller.
         self.assertGreater(self.motor.current_az, self.plant.az)
 
+    @staticmethod
+    def el_thresholds():
+        """(restart, stop, between) EL thresholds from config, in degrees."""
+        restart = config.IMU_TRACKING_PID["tolerance"]
+        stop = config.IMU_TRACKING_PID["stop_tolerance"]
+        return restart, stop, (restart + stop) / 2
+
+    def test_configured_el_thresholds_leave_a_hysteresis_band(self):
+        restart, stop, _ = self.el_thresholds()
+        self.assertLess(stop, restart)
+
+    def test_pid_keeps_motion_state_between_exact_thresholds(self):
+        restart, stop, between = self.el_thresholds()
+        above = restart + .001
+        for sign in (1, -1):
+            with self.subTest(sign=sign):
+                pid = PositionPID(**config.IMU_TRACKING_PID)
+                for error, stopped in (
+                    (restart, True), (above, False), (restart, False),
+                    (between, False), (stop, True), (between, True),
+                    (restart, True), (above, False),
+                ):
+                    speed = pid.update(sign * error, 0.0, config.TRACKING_INTERVAL)
+                    self.assertEqual(pid.stopped, stopped, msg=f"error={sign * error}")
+                    self.assertEqual(speed == 0.0, stopped)
+                pid.reset()
+                self.assertEqual(pid.update(sign * between, 0.0, config.TRACKING_INTERVAL), 0.0)
+                self.assertTrue(pid.stopped)
+
+    def test_fractional_steps_reset_when_pid_stops(self):
+        restart, stop, between = self.el_thresholds()
+        above, below = restart + .01, stop - .005
+        controller = self.motor.imu_feedback
+        # Keep the sensor angle fixed so we can exercise both states between
+        # the stop and restart thresholds.
+        controller.position = Mock(return_value=40.0)
+        motor = SimpleNamespace(target_alt=40.0, step_angle=1.0)
+
+        def update(error):
+            self.plant.time += config.TRACKING_INTERVAL
+            motor.target_alt = 40.0 + error
+            return controller.steps(motor)
+
+        self.assertGreater(update(above)[1], 0)
+        previous_remainder = controller.remainder
+        self.assertGreater(previous_remainder, 0)
+        self.assertGreater(update(between)[1], 0)
+        self.assertGreater(controller.remainder, previous_remainder)
+        self.assertEqual(update(below), (0, 0.0))
+        self.assertTrue(controller.pid.stopped)
+        self.assertEqual(controller.remainder, 0.0)
+        self.assertEqual(update(between), (0, 0.0))
+        self.assertEqual(controller.remainder, 0.0)
+        self.assertGreater(update(above)[1], 0)
+
     def test_no_commanded_el_steps_are_added_to_measurement(self):
         self.plant.efficiency = 0
         self.sensor.read = lambda: AltitudeSample(47, self.plant.time)
@@ -81,8 +137,13 @@ class IMUFeedbackTests(unittest.TestCase):
     def test_jump_rejected_before_motion(self):
         self.sensor.read = lambda: AltitudeSample(70, self.plant.time)
         self.motor.set_target(41, 0)
-        with self.assertRaisesRegex(RuntimeError, "jumped"):
+        # Each jumped sample is discarded and read again; a jump that persists
+        # through the retry budget stops tracking without any motion.
+        self.tick(config.IMU_DEADLINE_RECOVERY_ATTEMPTS)
+        with self.assertRaisesRegex(RuntimeError, "jumped.*budget exhausted"):
             self.tick()
+        self.assertEqual((self.plant.alt, self.plant.az), (40, 359.8))
+        self.assertEqual(self.motor.mode, MotorMode.STOP)
 
     def test_nan_rejected(self):
         self.sensor.read = lambda: AltitudeSample(math.nan, self.plant.time)

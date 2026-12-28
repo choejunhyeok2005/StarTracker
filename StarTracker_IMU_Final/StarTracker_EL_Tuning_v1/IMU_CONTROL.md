@@ -78,16 +78,16 @@ CSV의 `actual_alt`는 기준 보정·필터 후 IMU EL, `actual_az`는 스텝 �
 | `config.py` 설정 | 기본값 / 의미 |
 | --- | --- |
 | `IMU_TRACKING_ENABLED` | True: 연속 EL 제어, False: 기존 초기 정렬만 |
-| `IMU_TRACKING_PID` | Kp=0.8, Ki=Kd=0, 속도 0.10°/s, 가속도 0.20°/s², 허용오차 0.15° |
+| `IMU_TRACKING_PID` | Kp=0.315, Ki=0.005, Kd=0.125, 속도 0.05°/s, 가속도 0.20°/s², 재가동 0.10°/정지 0.06° |
 | `IMU_TRACKING_FILTER_TAU` | 0.25s, `lowpass` 모드에서만 사용 |
 | `IMU_TRACKING_MAX_READ_SECONDS` | 0.15s 초과 읽기/오래된 데이터 거부 |
 | `IMU_TRACKING_MAX_GAP` | 제어 주기 0.5s 초과 시 정지 |
 | `IMU_TRACKING_MIN/MAX_GRAVITY_G` | 0.75–1.25g 범위 검사 |
-| `IMU_TRACKING_MAX_JUMP_DEG` | 연속 샘플 5° 급변 시 정지 |
+| `IMU_TRACKING_MAX_JUMP_DEG` | 마지막 정상 샘플과 5° 넘게 다르면 그 샘플을 버림. 추적 중에는 두 축을 잠시 멈추고 다시 읽음(재시도 3번, 정상 2번 연속, 5초 한도). 계속 다르면 정지 |
 | `IMU_TRACKING_STALL_*` | 8s, 누적 명령 0.30°, 관측 움직임 0.05° 기준 |
 
-PID 구조지만 기본은 P 제어입니다. 이 값은 실물에서 튜닝하지 않은 초기값입니다.
-허용오차 0.15°는 **요구 정확도나 센서 정확도 사양이 아닙니다**.
+게인은 MATLAB 시험에서 고른 값이고, 정지/재가동 기준의 근거는 `config.py` 주석과
+`PIPELINED_CAPTURE.md`에 있습니다. 허용오차는 **요구 정확도나 센서 정확도 사양이 아닙니다**.
 작은 목표각 변경으로 진동과 지연을 측정한 다음 Kp/필터/허용오차를 조절하세요.
 I/D는 필요한 경우에만 추가합니다. 기존 50ms 주기·최대 5스텝 제한을 유지하므로
 큰 각도의 이동은 느립니다. 데드밴드나 정지에서 속도 명령을 즉시 0으로 만들며,
