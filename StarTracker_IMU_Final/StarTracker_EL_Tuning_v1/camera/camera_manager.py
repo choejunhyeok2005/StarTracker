@@ -373,9 +373,11 @@ class CameraManager:
 
         with self._camera_lock:
             settings = (exposure_microseconds, config.LONG_EXPOSURE_ANALOGUE_GAIN)
+            # A running sensor is part-way through a frame that began before
+            # this call. Stop it so the saved frame is a fresh one (see below).
+            if self.camera.started:
+                self.camera.stop()
             if self._long_exposure_settings != settings:
-                if self.camera.started:
-                    self.camera.stop()
                 controls = {
                     "AeEnable": False,
                     "ExposureTime": exposure_microseconds,
@@ -388,7 +390,6 @@ class CameraManager:
                     raw={}, buffer_count=2, queue=False, controls=controls,
                 )
                 self.camera.configure(plate_config)
-                self.camera.start()
                 self._long_exposure_settings = settings
 
             print(
@@ -396,10 +397,22 @@ class CameraManager:
                 f"{exposure_time:.1f} sec"
             )
 
-            # capture_file은 노출 및 파일 저장이 끝날 때까지 대기
-            self.last_exposure_metadata = self._capture_with_raw(
-                filepath, expected_exposure_us=exposure_microseconds,
-            )
+            # Start the sensor for every exposure: its first frame begins after
+            # this call, i.e. after the caller's exposure hold, so a correction
+            # move made before the call cannot land in the saved frame. The
+            # sensor is stopped again once the frame is saved, before the
+            # midpoint age below is measured.
+            self.camera.start()
+            try:
+                # 노출과 JPG/DNG 저장이 끝날 때까지 대기
+                self.last_exposure_metadata = self._capture_with_raw(
+                    filepath, expected_exposure_us=exposure_microseconds,
+                )
+            finally:
+                try:
+                    self.camera.stop()
+                except Exception as error:
+                    print(f"[Camera] Stop warning after exposure: {error}")
             metadata = self.last_exposure_metadata or {}
             # SensorTimestamp is exposure-end time on CLOCK_BOOTTIME.
             # Store the midpoint's age so the manager can use GNSS UTC.

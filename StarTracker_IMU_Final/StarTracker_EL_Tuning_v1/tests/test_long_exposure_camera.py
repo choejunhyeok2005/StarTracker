@@ -1,17 +1,36 @@
 import unittest
 from tempfile import TemporaryDirectory
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 from camera.camera_manager import CameraManager
 
 
-class LongExposureCameraTests(unittest.TestCase):
-    def test_same_exposure_keeps_camera_running_and_saves_distinct_files(self):
-        camera = Mock()
+def stateful_camera(events):
+    """Mock camera whose `started` follows start()/stop(), logging each call."""
+    camera = Mock()
+    camera.started = True
+
+    def start():
+        events.append("start")
         camera.started = True
+
+    def stop():
+        events.append("stop")
+        camera.started = False
+
+    camera.start.side_effect = start
+    camera.stop.side_effect = stop
+    return camera
+
+
+class LongExposureCameraTests(unittest.TestCase):
+    def test_same_exposure_configures_once_and_restarts_sensor_per_frame(self):
+        events = []
+        camera = stateful_camera(events)
         requests = []
         def capture():
+            events.append("capture")
             request = Mock()
             request.get_metadata.return_value = {"ExposureTime": 110_000_000}
             request.save.side_effect = lambda stream, path: Path(path).write_bytes(b"jpg")
@@ -29,8 +48,11 @@ class LongExposureCameraTests(unittest.TestCase):
             self.assertEqual(len(list(Path(directory).glob("*.jpg"))), 3)
             self.assertEqual(len(list(Path(directory).glob("*.dng"))), 3)
         camera.configure.assert_called_once()
-        camera.start.assert_called_once()
-        camera.stop.assert_called_once()
+        # The stream left running by an earlier capture is stopped first. Each
+        # frame then comes from a sensor started for it, which is stopped again
+        # once the frame is saved, so no frame can begin before its own call.
+        self.assertEqual(events, ["stop"] + ["start", "capture", "stop"] * 3)
+        self.assertFalse(camera.started)
         self.assertEqual(camera.capture_request.call_count, 3)
         camera.capture_file.assert_not_called()
         for request in requests:
@@ -59,6 +81,35 @@ class LongExposureCameraTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "disk full"):
                     manager.capture_long_exposure(str(Path(directory) / "frame.jpg"), 1)
                 request.release.assert_called_once()
+                # The sensor started for this frame is stopped even on failure.
+                self.assertEqual(camera.mock_calls[-1], call.stop())
+
+    def test_midpoint_age_is_measured_after_the_sensor_stops(self):
+        import time
+        from unittest.mock import patch
+        events = []
+        camera = stateful_camera(events)
+        def capture():
+            events.append("capture")
+            request = Mock()
+            request.get_metadata.return_value = {
+                "ExposureTime": 10_000_000, "SensorTimestamp": 1_000_000_000_000,
+            }
+            return request
+        camera.capture_request.side_effect = capture
+        manager = CameraManager()
+        manager.camera, manager.initialized = camera, True
+        def clock(clock_id):
+            events.append("clock")
+            return 1_002_000_000_000
+        with TemporaryDirectory() as directory, \
+                patch.object(time, "CLOCK_BOOTTIME", 7, create=True), \
+                patch.object(time, "clock_gettime_ns", side_effect=clock, create=True):
+            manager.capture_long_exposure(str(Path(directory) / "frame.jpg"), 10)
+        # Reading the clock after stop() keeps the age exact: it is measured at
+        # the moment the caller reads its own observation time.
+        self.assertEqual(events, ["stop", "start", "capture", "stop", "clock"])
+        self.assertAlmostEqual(manager.last_exposure_midpoint_age_seconds, 2.0 + 5.0)
 
     def test_plate_capture_saves_same_frame_raw(self):
         from unittest.mock import patch
