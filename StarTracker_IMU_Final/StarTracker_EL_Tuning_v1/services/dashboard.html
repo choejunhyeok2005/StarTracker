@@ -46,6 +46,12 @@
   input[type=number] { font: inherit; font-size: 18px; width: 110px; padding: 7px 10px; border-radius: 8px;
                        border: 1px solid var(--line); background: var(--bg); color: var(--text); }
   .presets button { min-width: 52px; }
+  .setting { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .setting-head { display: flex; justify-content: space-between; align-items: baseline; }
+  .setting-head .name { color: var(--muted); font-size: 14px; }
+  .setting-head .big { font-size: 30px; }
+  .total { font-variant-numeric: tabular-nums; }
+  .total .note { display: inline; margin: 0 0 0 4px; }
   .note { font-size: 13px; color: var(--muted); margin-top: 8px; }
   .msg { font-size: 13px; margin-top: 8px; min-height: 1.2em; }
   .msg.err { color: var(--bad); } .msg.ok { color: var(--ok); }
@@ -76,17 +82,32 @@
 </header>
 <main>
   <section>
-    <h2>장노출 시간</h2>
-    <div class="big"><span id="exp-now">—</span><small>초</small></div>
-    <div class="note" id="exp-source"></div>
-    <div class="row">
-      <button id="minus" aria-label="1초 줄이기">−</button>
-      <input id="exp-input" type="number" inputmode="decimal" step="1">
-      <button id="plus" aria-label="1초 늘리기">+</button>
-      <button id="apply" class="primary">적용</button>
+    <h2>촬영 설정</h2>
+    <div class="setting">
+      <div class="setting-head"><span class="name">장노출 시간</span>
+        <span class="big"><span id="exp-now">—</span><small>초</small></span></div>
+      <div class="row">
+        <button id="exp-minus" aria-label="1초 줄이기">−</button>
+        <input id="exp-input" type="number" inputmode="decimal" step="1">
+        <button id="exp-plus" aria-label="1초 늘리기">+</button>
+        <button id="exp-apply" class="primary">적용</button>
+      </div>
+      <div class="row presets" id="exp-presets"></div>
     </div>
-    <div class="row presets" id="presets"></div>
+    <div class="setting">
+      <div class="setting-head"><span class="name">촬영 장수</span>
+        <span class="big"><span id="cnt-now">—</span><small>장</small></span></div>
+      <div class="row">
+        <button id="cnt-minus" aria-label="1장 줄이기">−</button>
+        <input id="cnt-input" type="number" inputmode="numeric" step="1">
+        <button id="cnt-plus" aria-label="1장 늘리기">+</button>
+        <button id="cnt-apply" class="primary">적용</button>
+      </div>
+      <div class="row presets" id="cnt-presets"></div>
+    </div>
+    <div class="total">노출 합계 <b id="total">—</b> <span class="note">솔빙·안정 대기 시간 제외</span></div>
     <div class="msg" id="exp-msg"></div>
+    <div class="note" id="exp-source"></div>
     <div class="note">
       다음 촬영 시퀀스부터 적용됩니다. 저장되므로 다시 켜도 유지됩니다.
       노출 중에는 피드포워드만 축을 움직입니다. 스텝 비율을 아직 재지 않았으므로 노출이 길수록 별이 더 늘어날 수 있습니다.
@@ -154,8 +175,20 @@ const EVENTS = { exposure_saved: "사진 저장", inter_exposure_settle: "안정
   final_capture_correction_error: "보정 오류", final_capture_correction_skipped: "보정 건너뜀" };
 const STATUS = { completed: "완료", correction_failures: "솔빙 연속 실패로 정지",
   capture_cancelled: "취소됨", final_capture_failed: "촬영 실패" };
-const PRESETS = [5, 10, 15, 20, 30, 60];
-let settings = null, editing = false, lastOk = 0;
+const CONTROLS = {
+  exposure_seconds: { key: "exp", unit: "초", min: "min_seconds", max: "max_seconds",
+                      presets: [5, 10, 15, 20, 30, 60], integer: false },
+  frame_count: { key: "cnt", unit: "장", min: "min_frame_count", max: "max_frame_count",
+                 presets: [3, 6, 10, 20, 30, 60], integer: true },
+};
+const editing = { exposure_seconds: false, frame_count: false };
+let settings = null, lastOk = 0;
+function duration(sec) {
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), r = sec % 60;
+  return h ? `${h}시간 ${m}분` : m ? `${m}분${r ? ` ${r}초` : ""}` : `${r}초`;
+}
+const number = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
 
 const deg = (v, d = 3) => v === null || v === undefined ? "—" : v.toFixed(d) + "°";
 // Azimuth in [0, 360): 359.9996 would otherwise print as 360.000.
@@ -191,21 +224,26 @@ function eventText(e) {
 
 function renderSettings(s) {
   settings = s;
-  $("exp-now").textContent = s.exposure_seconds.toFixed(s.exposure_seconds % 1 ? 1 : 0);
-  $("exp-source").textContent = (s.source === "config.py" ? "config.py 값" : "대시보드에서 저장한 값") +
-    ` · 허용 ${s.min_seconds}~${s.max_seconds}초 · 시퀀스당 ${s.frame_count}장 · config.py 기본 ${s.default_exposure_seconds}초`;
-  const input = $("exp-input");
-  input.min = s.min_seconds; input.max = s.max_seconds;
-  if (!editing) input.value = s.exposure_seconds;
-  $("reset").disabled = s.source === "config.py";
-  const box = $("presets");
-  if (!box.childElementCount) {
-    PRESETS.filter((p) => p >= s.min_seconds && p <= s.max_seconds).forEach((p) => {
-      const b = document.createElement("button"); b.textContent = p + "초";
-      b.onclick = () => { input.value = p; editing = true; apply(); };
-      box.appendChild(b);
-    });
+  for (const [name, c] of Object.entries(CONTROLS)) {
+    $(c.key + "-now").textContent = number(s[name]);
+    const input = $(c.key + "-input");
+    input.min = s[c.min]; input.max = s[c.max];
+    if (!editing[name]) input.value = s[name];
+    const box = $(c.key + "-presets");
+    if (!box.childElementCount) {
+      c.presets.filter((p) => p >= s[c.min] && p <= s[c.max]).forEach((p) => {
+        const b = document.createElement("button"); b.textContent = p + c.unit;
+        b.onclick = () => { input.value = p; editing[name] = true; apply(name); };
+        box.appendChild(b);
+      });
+    }
   }
+  $("total").textContent = `${s.frame_count}장 × ${number(s.exposure_seconds)}초 = ${duration(s.total_exposure_seconds)}`;
+  const saved = (s.saved || []).map((n) => (n === "frame_count" ? "장수" : "노출 시간"));
+  $("exp-source").textContent = (saved.length ? `대시보드에서 저장한 값: ${saved.join(", ")}` : "config.py 값") +
+    ` · config.py 기본 ${s.default_frame_count}장 × ${s.default_exposure_seconds}초` +
+    ` · 허용 ${s.min_seconds}~${s.max_seconds}초, ${s.min_frame_count}~${s.max_frame_count}장`;
+  $("reset").disabled = s.source === "config.py";
 }
 
 function render(s) {
@@ -289,30 +327,39 @@ async function send(body) {
     const r = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.status);
-    editing = false; renderSettings(data);
-    msg.textContent = (body.reset ? `config.py 값 ${data.exposure_seconds}초로 되돌렸습니다.` : `${data.exposure_seconds}초로 저장했습니다.`) +
-      " 다음 시퀀스부터 적용됩니다."; msg.className = "msg ok";
+    for (const name of Object.keys(CONTROLS)) if (body.reset || name in body) editing[name] = false;
+    renderSettings(data);
+    const done = body.reset ? `config.py 값(${data.frame_count}장 × ${number(data.exposure_seconds)}초)으로 되돌렸습니다.`
+      : "frame_count" in body ? `${data.frame_count}장으로 저장했습니다.`
+      : `노출 ${number(data.exposure_seconds)}초로 저장했습니다.`;
+    msg.textContent = done + " 다음 시퀀스부터 적용됩니다."; msg.className = "msg ok";
   } catch (e) { msg.textContent = "저장 실패: " + e.message; msg.className = "msg err"; }
 }
-function apply() {
-  const v = Number($("exp-input").value);
+function apply(name) {
   if (!settings) return;
-  if (!Number.isFinite(v) || v < settings.min_seconds || v > settings.max_seconds) {
-    $("exp-msg").textContent = `${settings.min_seconds}~${settings.max_seconds}초 사이로 넣어 주세요.`; $("exp-msg").className = "msg err"; return;
+  const c = CONTROLS[name], v = Number($(c.key + "-input").value);
+  const low = settings[c.min], high = settings[c.max];
+  if (!Number.isFinite(v) || v < low || v > high || (c.integer && !Number.isInteger(v))) {
+    $("exp-msg").textContent = `${c.integer ? "정수로 " : ""}${low}~${high}${c.unit} 사이로 넣어 주세요.`;
+    $("exp-msg").className = "msg err"; return;
   }
-  send({ exposure_seconds: v });
+  send({ [name]: v });
 }
-function nudge(d) {
-  const input = $("exp-input"), v = Number(input.value) || 0;
-  input.value = Math.min(settings.max_seconds, Math.max(settings.min_seconds, Math.round(v + d)));
-  editing = true;
+function nudge(name, d) {
+  if (!settings) return;
+  const c = CONTROLS[name], input = $(c.key + "-input"), v = Number(input.value) || 0;
+  input.value = Math.min(settings[c.max], Math.max(settings[c.min], Math.round(v + d)));
+  editing[name] = true;
 }
-$("apply").onclick = apply;
+for (const [name, c] of Object.entries(CONTROLS)) {
+  const input = $(c.key + "-input");
+  $(c.key + "-apply").onclick = () => apply(name);
+  $(c.key + "-minus").onclick = () => nudge(name, -1);
+  $(c.key + "-plus").onclick = () => nudge(name, 1);
+  input.addEventListener("input", () => { editing[name] = true; });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") apply(name); });
+}
 $("reset").onclick = () => send({ reset: true });
-$("minus").onclick = () => nudge(-1);
-$("plus").onclick = () => nudge(1);
-$("exp-input").addEventListener("input", () => { editing = true; });
-$("exp-input").addEventListener("keydown", (e) => { if (e.key === "Enter") apply(); });
 $("night").onclick = () => { document.body.classList.toggle("night"); localStorage.setItem("night", document.body.classList.contains("night") ? "1" : ""); };
 if (localStorage.getItem("night")) document.body.classList.add("night");
 poll();

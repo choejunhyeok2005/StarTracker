@@ -7,7 +7,8 @@ Flask web server
 - /health      health check
 - /ui          dashboard: status, recent events, exposure time
 - /api/status  dashboard status (JSON)
-- /api/settings  GET, or POST JSON {"exposure_seconds": x} / {"reset": true}
+- /api/settings  GET, or POST JSON with exposure_seconds and/or frame_count,
+                 or {"reset": true} for the config.py values
 
 The settings POST only accepts application/json. A plain HTML form on another
 site cannot send that without a CORS preflight, which this server never
@@ -68,12 +69,11 @@ def create_streaming_app(camera_manager, tracking=None, settings=None):
             if not isinstance(body, dict):
                 return jsonify(error="JSON 객체여야 합니다."), 400
             try:
-                if body.get("reset") is True:
-                    settings.reset_exposure()
-                elif "exposure_seconds" in body:
-                    settings.set_exposure_seconds(body["exposure_seconds"])
-                else:
-                    return jsonify(error="exposure_seconds 또는 reset이 필요합니다."), 400
+                if body.get("reset") is True and len(body) == 1:
+                    return jsonify(settings.reset())
+                if not body or "reset" in body:
+                    return jsonify(error="exposure_seconds, frame_count 또는 reset이 필요합니다."), 400
+                return jsonify(settings.update(body))
             except ValueError as error:
                 return jsonify(error=str(error)), 400
             except OSError as error:

@@ -13,7 +13,7 @@ http://<라즈베리파이 IP>:8000/ui
 
 | 칸 | 내용 |
 |---|---|
-| 장노출 시간 | 현재 값, 입력칸, −/+ 버튼, 5·10·15·20·30·60초 버튼, config.py 값으로 되돌리기 |
+| 촬영 설정 | 장노출 시간과 촬영 장수: 현재 값, 입력칸, −/+ 버튼, 자주 쓰는 값 버튼(5~60초, 3~60장), 노출 합계, config.py 값으로 되돌리기 |
 | 촬영 진행 | 저장한 장수 / 전체 장수, 이번 시퀀스의 노출 시간, 보정 횟수, 연속 솔빙 실패, 마지막 보정 오차 |
 | 추적 | ALT·AZ 목표, 현재, 오차(허용오차 안이면 초록, 2배 안이면 노랑, 그 밖이면 빨강) |
 | IMU | 정상 / 복구 중 / 정지, 읽기 지연·값 튐 복구 횟수, 복구 성공·실패 |
@@ -22,16 +22,22 @@ http://<라즈베리파이 IP>:8000/ui
 
 1초마다 갱신합니다. 오른쪽 위 `야간` 버튼은 화면을 빨간색으로 바꿉니다(브라우저에 기억).
 
-## 장노출 시간 바꾸기
+## 장노출 시간과 촬영 장수 바꾸기
 
-- 바꾸는 값은 `PIPELINED_EXPOSURE_SECONDS` 하나입니다. 범위는 config.py의
-  `PIPELINED_EXPOSURE_MIN_SECONDS`(1초) ~ `PIPELINED_EXPOSURE_MAX_SECONDS`(120초)입니다.
+| 값 | config.py 이름 | 범위 |
+|---|---|---|
+| 장노출 시간 | `PIPELINED_EXPOSURE_SECONDS` | `PIPELINED_EXPOSURE_MIN_SECONDS`(1초) ~ `PIPELINED_EXPOSURE_MAX_SECONDS`(120초) |
+| 촬영 장수 | `PIPELINED_FRAME_COUNT` | `PIPELINED_FRAME_COUNT_MIN`(1장) ~ `PIPELINED_FRAME_COUNT_MAX`(100장), 정수만 |
+
 - **다음 촬영 시퀀스부터** 적용됩니다. 촬영 중에 바꿔도 지금 시퀀스는 시작할 때의 값으로
-  끝까지 찍습니다. 화면의 `이번 시퀀스 노출`이 지금 찍는 값입니다.
-- 값은 `data/capture_settings.json`에 저장되고, main.py를 다시 켜도 config.py 값 대신 쓰입니다.
-  시작 콘솔에 `[Settings] Exposure … from data/capture_settings.json`이 출력됩니다.
-- `config.py 값으로 되돌리기`를 누르거나 이 파일을 지우면 config.py 값으로 돌아갑니다.
-  파일 내용이 잘못되었거나 범위를 벗어나면 무시하고 config.py 값을 씁니다.
+  끝까지 찍습니다. 화면의 `이번 시퀀스 노출`과 `저장 / 전체 장수`가 지금 찍는 값입니다.
+- `노출 합계`는 장수 × 노출 시간입니다. 솔빙, 안정 대기, 파일 저장 시간은 들어 있지 않습니다.
+- 바꾼 값은 `data/capture_settings.json`에 저장되고, main.py를 다시 켜도 config.py 값 대신 쓰입니다.
+  바꾸지 않은 값은 계속 config.py를 따릅니다. 시작 콘솔에
+  `[Settings] frame_count=… from data/capture_settings.json`처럼 출력됩니다.
+- `config.py 값으로 되돌리기`를 누르거나 이 파일을 지우면 두 값 모두 config.py 값으로 돌아갑니다.
+  파일의 값이 잘못되었거나 범위를 벗어나면 그 값만 무시하고 config.py 값을 씁니다.
+- 한 번에 두 값을 보낼 때 하나라도 잘못되면 둘 다 바꾸지 않습니다.
 - config.py 자체는 고치지 않습니다.
 
 노출 중에는 피드포워드만 축을 움직입니다(`TRACKING_HOLD_FEEDBACK_DURING_EXPOSURE`).
@@ -46,15 +52,15 @@ http://<라즈베리파이 IP>:8000/ui
 | `GET /health` | `{"status": "running", "streaming": …}` |
 | `GET /ui` | 대시보드 |
 | `GET /api/status` | 대시보드가 읽는 상태 JSON |
-| `GET /api/settings` | 노출 설정 JSON |
-| `POST /api/settings` | `{"exposure_seconds": 20}` 또는 `{"reset": true}` |
+| `GET /api/settings` | 촬영 설정 JSON |
+| `POST /api/settings` | `{"exposure_seconds": 20}`, `{"frame_count": 12}`, 둘 다, 또는 `{"reset": true}` |
 
 ```bash
 curl -X POST -H 'Content-Type: application/json' \
-     -d '{"exposure_seconds": 20}' http://<IP>:8000/api/settings
+     -d '{"exposure_seconds": 20, "frame_count": 12}' http://<IP>:8000/api/settings
 ```
 
-범위를 벗어난 값은 400, JSON이 아닌 요청은 415로 거부하고 아무것도 바꾸지 않습니다.
+범위를 벗어난 값, 정수가 아닌 장수, 모르는 항목은 400, JSON이 아닌 요청은 415로 거부하고 아무것도 바꾸지 않습니다.
 
 ## 안전과 한계
 
@@ -76,5 +82,5 @@ curl -X POST -H 'Content-Type: application/json' \
 | `services/web_server.py` | 경로 추가. `create_streaming_app(camera)`만 부르면 예전 경로만 있음 |
 | `services/dashboard.html` | 화면(외부 파일·인터넷 필요 없음) |
 | `services/dashboard_status.py` | 상태 JSON 만들기 |
-| `services/capture_settings.py` | 노출 시간 검사·저장·불러오기 |
-| `tests/test_web_dashboard.py` | 설정, 시퀀스 적용 시점, 스트림 정리, 상태, HTTP 경로 테스트 |
+| `services/capture_settings.py` | 노출 시간·장수 검사, 저장, 불러오기 |
+| `tests/test_web_dashboard.py` | 설정, 시퀀스 적용 시점(1장 시퀀스 포함), 스트림 정리, 상태, HTTP 경로 테스트 |

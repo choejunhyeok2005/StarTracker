@@ -698,7 +698,7 @@ class TrackingManager:
             exposure = float(config.PIPELINED_EXPOSURE_SECONDS)
             if count < 1 or exposure <= 0:
                 raise ValueError("Exposure time and frame count must be positive.")
-            # The exposure is fixed for this sequence; a dashboard change applies to the next.
+            # Exposure and frame count are fixed for this sequence; a dashboard change applies to the next.
             self.sequence_progress = {"exposure_seconds": exposure, "frame_count": count,
                                       "frames_saved": 0, "running": True}
             settle_timeout = config.PIPELINED_SETTLE_TIMEOUT_SECONDS
